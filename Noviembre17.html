@@ -1,0 +1,833 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Extractor de cuadrante + horas extras detalladas</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+  <style>
+    .cell-break { white-space: pre-wrap; word-break: break-word; }
+    .small { font-size: 0.9rem; color: #4b5563; }
+
+    /* Estilos para el toggle de desglose */
+    #desgloseWrapper { display:flex; align-items:center; gap:0.5rem; margin-bottom:0.5rem; }
+    #toggleDesglose {
+      padding: .4rem .6rem;
+      border-radius: .375rem;
+      border: 1px solid #d1d5db;
+      background: #ffffff;
+      color: #111827;
+      cursor: pointer;
+      transition: background-color .15s ease, border-color .15s ease;
+    }
+    #toggleDesglose[disabled]{
+      opacity: .6;
+      cursor: not-allowed;
+      background: #f9fafb;
+    }
+    #toggleDesglose:hover:not([disabled]){ border-color:#9ca3af; background:#f3f4f6; }
+
+    /* Subtítulo mes detectado */
+    #detectedMonth { font-size: 1rem; color: #374151; margin-bottom: 1rem; }
+
+    /* Resumen de totales (lista) */
+    #summaryList { margin-bottom: .75rem; }
+    #summaryList ul { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+    #summaryList li {
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      min-width: 160px;
+      max-width: 100%;
+      gap: .5rem;
+      padding: .45rem .6rem;
+      border-radius: .375rem;
+      background: #f8fafc;
+      border: 1px solid #e6edf3;
+      color: #0f172a;
+      font-size: .95rem;
+    }
+    #summaryList .label { color:#374151; margin-right:.5rem; }
+    #summaryList .value { font-weight:600; color:#111827; margin-left:auto; }
+
+    /* Tabla: cuando tenga la clase .collapsed ocultamos las columnas detalladas (solo en thead y tbody) */
+    /* Columnas a ocultar en colapsado: 5..12 (Festivo .. Vigilante extras) */
+    #tableContainer table.collapsed thead th:nth-child(5),
+    #tableContainer table.collapsed thead th:nth-child(6),
+    #tableContainer table.collapsed thead th:nth-child(7),
+    #tableContainer table.collapsed thead th:nth-child(8),
+    #tableContainer table.collapsed thead th:nth-child(9),
+    #tableContainer table.collapsed thead th:nth-child(10),
+    #tableContainer table.collapsed thead th:nth-child(11),
+    #tableContainer table.collapsed thead th:nth-child(12),
+    #tableContainer table.collapsed tbody td:nth-child(5),
+    #tableContainer table.collapsed tbody td:nth-child(6),
+    #tableContainer table.collapsed tbody td:nth-child(7),
+    #tableContainer table.collapsed tbody td:nth-child(8),
+    #tableContainer table.collapsed tbody td:nth-child(9),
+    #tableContainer table.collapsed tbody td:nth-child(10),
+    #tableContainer table.collapsed tbody td:nth-child(11),
+    #tableContainer table.collapsed tbody td:nth-child(12) {
+      display: none;
+    }
+
+    /* Transición visual simple al cambiar el estado (fade) para filas completas */
+    #tableContainer table tbody tr > td {
+      transition: opacity .18s ease;
+    }
+
+    /* Cuando cambiamos el estado, hacemos un ligero cambio de opacidad para dar sensación de animación */
+    #tableContainer table.collapsing tbody tr > td { opacity: .6; }
+
+    /* Resaltado de días:
+       - festivos y domingos -> rojo pastel
+       - sábados -> verde pastel
+    */
+    .day-holiday {
+      background-color: #fee2e2; /* rojo pastel (bg-red-100) */
+      border-radius: 0.375rem;
+      padding-left: .5rem;
+      padding-right: .5rem;
+      display: inline-block;
+    }
+    .day-sat {
+      background-color: #ecfdf5; /* verde pastel (bg-green-100) */
+      border-radius: 0.375rem;
+      padding-left: .5rem;
+      padding-right: .5rem;
+      display: inline-block;
+    }
+
+    /* Asegurar contraste en texto dentro de las celdas (si se necesita) */
+    td .day-holiday, td .day-sat { color: #0f172a; font-weight:600; }
+
+    /* Mantener celdas con padding normal; usamos un wrapper dentro de td para aplicar background red/green */
+    .day-wrapper { display:inline-flex; align-items:center; justify-content:center; min-width:2rem; padding:0.125rem 0.4rem; border-radius:0.375rem; }
+
+    /* Estilos para el bloque de fecha de alta y resultados */
+    #hireBlock { margin-top: .75rem; }
+    #hireBlock label { font-weight: 600; font-size: .9rem; color:#374151; display:block; margin-bottom:.25rem; }
+    #hireBlock .controls { display:flex; gap:.5rem; align-items:center; }
+    #hireInfo { margin-top:.5rem; background:#ffffff; border:1px solid #e5e7eb; padding:.5rem .75rem; border-radius:.375rem; color:#111827; font-size:.95rem; }
+    #hireError { color:#b91c1c; font-size:.9rem; margin-top:.25rem; display:none; }
+
+    /* pequeño estilo para los valores monetarios */
+    .money { font-weight:700; color:#0b5; } /* green-ish for emphasis; you can change */
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-800 min-h-screen flex items-start justify-center p-6">
+  <div class="w-full max-w-7xl bg-white shadow-md rounded-lg p-6">
+    <h1 class="text-2xl font-semibold mb-2">Extractor de cuadrante + horas extras detalladas</h1>
+
+    <!-- Subtítulo con mes detectado -->
+    <div id="detectedMonth" role="heading" aria-level="2">Mes: Mes no detectado</div>
+
+    <div class="mb-3 flex items-center gap-3">
+      <label class="w-full">
+        <span class="block text-sm text-gray-600 mb-1">Selecciona el archivo PDF:</span>
+        <input id="fileInput" type="file" accept="application/pdf" class="block w-full" />
+      </label>
+      <div id="fileName" class="text-sm text-gray-500"></div>
+    </div>
+
+    <div class="mb-2 flex items-center gap-4">
+      <div id="status" class="text-sm text-gray-700">Esperando PDF...</div>
+      <div id="verification" class="text-sm"></div>
+    </div>
+
+    <div class="mb-4">
+      <label class="block text-sm font-medium mb-1">Festivos (editable, formato DD-MM; separados por comas)</label>
+      <textarea id="holidaysInput" class="border p-2 rounded w-full font-mono text-sm" rows="2"></textarea>
+      <div class="text-xs text-gray-500 mt-1">Ejemplo: 01-01,06-01,01-05,15-08,12-10,01-11,06-12,08-12,25-12</div>
+      <div class="mt-2 flex gap-2">
+        <button id="saveHolidays" class="px-3 py-1 bg-blue-600 text-white rounded">Guardar festivos</button>
+        <button id="resetHolidays" class="px-3 py-1 border rounded">Restablecer por defecto</button>
+      </div>
+
+      <!-- NUEVO: Fecha de alta del trabajador (junto al área de festivos) -->
+      <div id="hireBlock">
+        <label for="hireDate">Fecha de alta en la empresa</label>
+        <div class="controls">
+          <input id="hireDate" type="date" class="border rounded px-3 py-1" />
+          <button id="clearHire" class="px-3 py-1 border rounded text-sm">Borrar</button>
+        </div>
+        <div id="hireError" role="alert" aria-live="assertive"></div>
+        <div id="hireInfo" aria-live="polite" style="display:none">
+          <div id="yearsWorked">Años trabajados: —</div>
+          <div id="trienios">Trienios: —</div>
+          <div id="trieniosAmount">Trienios importe: —</div>
+          <div id="quinquenios">Quinquenios: —</div>
+          <div id="quinqueniosAmount">Quinquenios importe: —</div>
+          <div id="antiguedadTotal" style="margin-top:.35rem; font-weight:700;">Antigüedad: —</div>
+        </div>
+      </div>
+
+    </div>
+
+    <div id="extras" class="mb-2 text-sm font-medium"></div>
+
+    <!-- Botón de Desglose colocado encima de la tabla -->
+    <div id="desgloseWrapper" aria-hidden="false">
+      <button id="toggleDesglose" aria-pressed="false" aria-controls="resultTable" disabled>Desglose de Horas</button>
+      <div id="desgloseHelper" class="text-sm text-gray-500">Mostrar/ocultar columnas detalladas</div>
+    </div>
+
+    <!-- Resumen de totales positivos (aparece siempre tras procesar el PDF si hay valores positivos) -->
+    <div id="summaryList" aria-live="polite" class="mb-3" style="display:none"></div>
+
+    <div id="tableContainer" class="overflow-x-auto"></div>
+
+    <template id="tableTemplate">
+      <table class="min-w-full border-collapse">
+        <thead>
+          <tr class="bg-gray-100">
+            <th class="px-3 py-2 text-left">Día</th>
+            <th class="px-3 py-2 text-left">Horario</th>
+            <th class="px-3 py-2 text-left">Servicio - Producto</th>
+            <th class="px-3 py-2 text-right">H. DIA</th>
+            <th class="px-3 py-2 text-right">Festivo (h)</th>
+            <th class="px-3 py-2 text-right">Nocturna (h)</th>
+            <th class="px-3 py-2 text-right">Ra. Básica (h)</th>
+            <th class="px-3 py-2 text-right">Extras Festivo</th>
+            <th class="px-3 py-2 text-right">Extras Nocturna</th>
+            <th class="px-3 py-2 text-right">Extras Ra. Básica</th>
+            <th class="px-3 py-2 text-right">Vigilante con arma (h teóricas)</th>
+            <th class="px-3 py-2 text-right">Vigilante con arma (h extras)</th>
+            <th class="px-3 py-2 text-right">H. Extras</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+        <tfoot>
+          <tr class="bg-gray-50">
+            <td colspan="3" class="px-3 py-2 font-semibold text-right">Totales:</td>
+            <td id="totalHoras" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalFestivo" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalNocturno" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalRadioscopia" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalExtrasFestivo" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalExtrasNocturno" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalExtrasRadioscopia" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalVigilanteTeoricas" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalVigilanteExtras" class="px-3 py-2 font-semibold text-right">0,00</td>
+            <td id="totalHorasExtras" class="px-3 py-2 font-semibold text-right">0,00</td>
+          </tr>
+        </tfoot>
+      </table>
+    </template>
+  </div>
+
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+
+const fileInput = document.getElementById('fileInput');
+const status = document.getElementById('status');
+const tableContainer = document.getElementById('tableContainer');
+const fileNameEl = document.getElementById('fileName');
+const extrasEl = document.getElementById('extras');
+const holidaysInput = document.getElementById('holidaysInput');
+const saveHolidaysBtn = document.getElementById('saveHolidays');
+const resetHolidaysBtn = document.getElementById('resetHolidays');
+
+const summaryListEl = document.getElementById('summaryList');
+const toggleBtn = document.getElementById('toggleDesglose');
+const detectedMonthEl = document.getElementById('detectedMonth');
+
+// NUEVO elementos de fecha de alta
+const hireDateInput = document.getElementById('hireDate');
+const hireInfoEl = document.getElementById('hireInfo');
+const hireErrorEl = document.getElementById('hireError');
+const yearsWorkedEl = document.getElementById('yearsWorked');
+const trieniosEl = document.getElementById('trienios');
+const trieniosAmountEl = document.getElementById('trieniosAmount');
+const quinqueniosEl = document.getElementById('quinquenios');
+const quinqueniosAmountEl = document.getElementById('quinqueniosAmount');
+const antiguedadTotalEl = document.getElementById('antiguedadTotal');
+const clearHireBtn = document.getElementById('clearHire');
+
+// Tarifas fijas solicitadas para trienios y quinquenios
+const TRIENIO_RATE = 25.51; // CORREGIDO a 25,51 €
+const QUINQUENIO_RATE = 44.52;
+
+const defaultHolidays = ['01-01','06-01','01-05','15-08','12-10','01-11','06-12','08-12','25-12'];
+let holidayList = [...defaultHolidays];
+holidaysInput.value = holidayList.join(',');
+
+// Cargar fecha de alta guardada (si existe)
+const HIRE_STORAGE_KEY = 'hireDate';
+(function loadHireFromStorage(){
+  try {
+    const v = localStorage.getItem(HIRE_STORAGE_KEY);
+    if(v){
+      hireDateInput.value = v;
+      computeAndShowHire(v);
+    }
+  } catch(e) {
+    console.warn('No se pudo leer hireDate de localStorage', e);
+  }
+})();
+
+saveHolidaysBtn.addEventListener('click', () => {
+  holidayList = holidaysInput.value.split(',').map(s => s.trim()).filter(Boolean);
+  status.textContent = 'Festivos actualizados.';
+});
+resetHolidaysBtn.addEventListener('click', () => {
+  holidayList = [...defaultHolidays];
+  holidaysInput.value = holidayList.join(',');
+  status.textContent = 'Festivos restablecidos.';
+});
+
+clearHireBtn.addEventListener('click', () => {
+  hireDateInput.value = '';
+  hireInfoEl.style.display = 'none';
+  hireErrorEl.style.display = 'none';
+  try { localStorage.removeItem(HIRE_STORAGE_KEY); } catch(e){}
+});
+
+// cuando cambia la fecha de alta recalculamos y guardamos
+hireDateInput.addEventListener('change', (ev) => {
+  const v = ev.target.value;
+  if(!v){ hireInfoEl.style.display = 'none'; hireErrorEl.style.display = 'none'; try{ localStorage.removeItem(HIRE_STORAGE_KEY);}catch(e){}; return; }
+  // validación: no futura
+  const d = new Date(v + 'T12:00:00'); // mediodía para evitar problemas de TZ
+  const today = new Date();
+  if(d > today){
+    hireErrorEl.textContent = 'La fecha de alta no puede ser futura.';
+    hireErrorEl.style.display = 'block';
+    hireInfoEl.style.display = 'none';
+    return;
+  } else {
+    hireErrorEl.style.display = 'none';
+  }
+  try { localStorage.setItem(HIRE_STORAGE_KEY, v); } catch(e) { console.warn('No se pudo guardar hireDate',e); }
+  computeAndShowHire(v);
+});
+
+// Calcula años completos entre fechaA (Date/ISO) y fechaB (Date) — equivalente a DATEDIF(...,"y")
+function diffYearsCompletos(fechaA, fechaB){
+  const a = (fechaA instanceof Date) ? fechaA : new Date(fechaA);
+  const b = (fechaB instanceof Date) ? fechaB : new Date(fechaB);
+  let years = b.getFullYear() - a.getFullYear();
+  const mB = b.getMonth(), dB = b.getDate();
+  const mA = a.getMonth(), dA = a.getDate();
+  if(mB < mA || (mB === mA && dB < dA)) years--;
+  return years >= 0 ? years : 0;
+}
+
+// helper para formatear moneda con coma decimal y 2 decimales
+function formatCurrency(n){
+  const v = Number(Math.round((n + Number.EPSILON) * 100) / 100).toFixed(2);
+  return v.replace('.', ',') + ' €';
+}
+
+// Mostrar en UI los cálculos de antigüedad/trienios/quinquenios (ahora con importes)
+function computeAndShowHire(isoDateString){
+  if(!isoDateString) {
+    hireInfoEl.style.display = 'none';
+    return;
+  }
+  const hireDate = new Date(isoDateString + 'T12:00:00'); // mediodía para evitar TZ issues
+  const today = new Date();
+
+  // Años trabajados (DATEDIF A1:TODAY(),"y")
+  const yearsWorked = diffYearsCompletos(hireDate, today);
+
+  // Trienios: si fecha de alta > 1996-06-08 -> 0, else INT(years_between(alta, 1996-06-08) / 3)
+  const cutoff = new Date(1996, 5, 8, 12, 0, 0); // 1996-06-08, mediodía
+  let trienios = 0;
+  if(hireDate <= cutoff){
+    const yearsUntilCutoff = diffYearsCompletos(hireDate, cutoff);
+    trienios = Math.floor(yearsUntilCutoff / 3);
+  } else {
+    trienios = 0;
+  }
+
+  // Quinquenios: INT(DATEDIF(A1;TODAY();"y") / 5)
+  const quinquenios = Math.floor(yearsWorked / 5);
+
+  // Importes
+  const trieniosAmount = trienios * TRIENIO_RATE;
+  const quinqueniosAmount = quinquenios * QUINQUENIO_RATE;
+  const antiguedadTotal = trieniosAmount + quinqueniosAmount;
+
+  // Actualizar DOM (textos)
+  yearsWorkedEl.textContent = `Años trabajados: ${yearsWorked}`;
+  trieniosEl.textContent = `Trienios: ${trienios} por ${TRIENIO_RATE.toFixed(2).replace('.', ',')} = ${formatCurrency(trieniosAmount)}`;
+  trieniosAmountEl.textContent = ''; // ya reflejado en trieniosEl, conservar espacio si se quiere separado
+  quinqueniosEl.textContent = `Quinquenios: ${quinquenios} por ${QUINQUENIO_RATE.toFixed(2).replace('.', ',')} = ${formatCurrency(quinqueniosAmount)}`;
+  quinqueniosAmountEl.textContent = ''; // idem
+  antiguedadTotalEl.textContent = `Antigüedad: ${formatCurrency(antiguedadTotal)}`;
+
+  // mostrar bloque
+  hireInfoEl.style.display = 'block';
+  hireErrorEl.style.display = 'none';
+
+  // Guardar el total en un lugar accesible para el siguiente paso (por ejemplo, en window)
+  window.__ANTIGUEDAD_TOTAL_EUR = Number(Math.round((antiguedadTotal + Number.EPSILON) * 100) / 100);
+}
+
+// Si el campo tiene ya un valor al inicio, lo mostramos (cargado antes desde localStorage)
+if(hireDateInput.value){
+  // validate not futuristic
+  try {
+    const d = new Date(hireDateInput.value + 'T12:00:00');
+    if(d > new Date()){
+      hireErrorEl.textContent = 'La fecha de alta guardada es futura. Edítala.';
+      hireErrorEl.style.display = 'block';
+      hireInfoEl.style.display = 'none';
+    } else {
+      computeAndShowHire(hireDateInput.value);
+    }
+  } catch(e){}
+}
+
+const monthNames = {
+  'enero':0,'febrero':1,'marzo':2,'abril':3,'mayo':4,'junio':5,
+  'julio':6,'agosto':7,'septiembre':8,'setiembre':8,'octubre':9,'noviembre':10,'diciembre':11
+};
+
+// nombres para mostrar (capitalizados en español)
+const monthNamesDisplay = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+
+function isLeapYear(y){ return (y%4===0 && y%100!==0) || (y%400===0); }
+
+function parseHorario(day, monthIndex, year, horario){
+  if(!horario || horario.toUpperCase()==='LIBRE') return null;
+  const m = horario.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
+  if(!m) return null;
+  const [_, sh, sm, eh, em] = m.map(Number);
+  const start = new Date(year, monthIndex, day, sh, sm, 0);
+  let end = new Date(year, monthIndex, day, eh, em, 0);
+  if(end <= start) end.setDate(end.getDate()+1);
+  return {start, end};
+}
+
+function overlap(aStart, aEnd, bStart, bEnd){
+  const s = aStart > bStart ? aStart : bStart;
+  const e = aEnd < bEnd ? aEnd : bEnd;
+  const diff = (e - s) / 3600000;
+  return diff > 0 ? diff : 0;
+}
+
+function format(n){ return n.toFixed(2).replace('.', ','); }
+
+function limpiarServicio(text) {
+  if (!text) return '—';
+  const stopWords = /(SILC|CAIXABANK|CPD|Camí|Parc|Cerdanyola|VALLES|INMOBLES)/i;
+  const m = text.match(stopWords);
+  if (m) text = text.substring(0, m.index).trim();
+  text = text.replace(/^SERVICIO\s*/i, '').trim();
+  return text || '—';
+}
+
+// Nuevo: genera intervalos festivos que incluyen:
+//  - los días especificados en holidayList (cada uno 00:00 -> siguiente 00:00)
+//  - todos los fines de semana del mes detectado (sábado 00:00 -> lunes 00:00)
+// Luego normaliza (merge) los intervalos para evitar solapes / duplicados
+function generateFestiveIntervals(month, year){
+  const intervals = [];
+
+  // festivos de la lista (DD-MM)
+  for(const e of holidayList){
+    const [d,m] = e.split('-').map(Number);
+    if(!d||!m) continue;
+    const start = new Date(year, m-1, d, 0,0,0);
+    const end = new Date(year, m-1, d+1, 0,0,0);
+    intervals.push({start, end});
+  }
+
+  // fines de semana del mes detectado: por cada día del mes, si es sábado añadimos [sáb 00:00, lun 00:00)
+  const daysInMonth = new Date(year, month+1, 0).getDate();
+  for(let d=1; d<=daysInMonth; d++){
+    // crear a mediodía para que getDay no falle por zona horaria/DST
+    const dtNoon = new Date(year, month, d, 12, 0, 0);
+    if(dtNoon.getDay() === 6){ // sábado
+      const start = new Date(year, month, d, 0,0,0);
+      const end = new Date(year, month, d+2, 0,0,0); // sábado 00:00 -> lunes 00:00 (incluye domingo)
+      intervals.push({start, end});
+    }
+  }
+
+  if(intervals.length === 0) return [];
+
+  // merge intervals
+  intervals.sort((a,b) => a.start - b.start);
+  const merged = [{ start: new Date(intervals[0].start), end: new Date(intervals[0].end) }];
+  for(let i=1;i<intervals.length;i++){
+    const cur = intervals[i];
+    const last = merged[merged.length-1];
+    if(cur.start <= last.end){ // solapan o son contiguos
+      if(cur.end > last.end) last.end = new Date(cur.end);
+    } else {
+      merged.push({ start: new Date(cur.start), end: new Date(cur.end) });
+    }
+  }
+  return merged;
+}
+
+// Helper para comprobar si un día (día, mesIndex) está en holidayList (formato DD-MM)
+function pad2(n){ return String(n).padStart(2,'0'); }
+function isHolidayDay(day, monthIndex){
+  const key = `${pad2(day)}-${pad2(monthIndex+1)}`;
+  return holidayList.includes(key);
+}
+
+fileInput.addEventListener('change', async ev=>{
+  const file = ev.target.files[0];
+  if(!file) return;
+  fileNameEl.textContent = file.name;
+  status.textContent = 'Leyendo PDF...';
+  extrasEl.textContent = '';
+  // hide summary until recomputed
+  summaryListEl.style.display = 'none';
+  summaryListEl.innerHTML = '';
+
+  try{
+    const buf = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({data:buf}).promise;
+    let lines=[];
+    for(let p=1;p<=pdf.numPages;p++){
+      const page = await pdf.getPage(p);
+      const text = await page.getTextContent();
+      const items = text.items.map(it=>({t:it.str,x:it.transform[4],y:it.transform[5]}));
+      items.sort((a,b)=>(b.y-a.y)||(a.x-b.x));
+      let currentY=null,row=[];
+      for(const it of items){
+        if(currentY===null) currentY=it.y;
+        if(Math.abs(it.y-currentY)<5){ row.push(it); }
+        else{
+          lines.push(row.map(r=>r.t).join(' ').trim());
+          currentY=it.y; row=[it];
+        }
+      }
+      if(row.length) lines.push(row.map(r=>r.t).join(' ').trim());
+    }
+
+    // ====================================================================
+    // ===== INICIO DEL BLOQUE MODIFICADO: DETECCIÓN DE MES Y AÑO =========
+    // ====================================================================
+    let month=null, year=null;
+    let monthDetected=false, yearDetected=false;
+
+    // **PRIORIDAD 1: Buscar "MES SERVICIO:"**
+    const serviceMonthLine = lines.find(l => l.toUpperCase().includes('MES SERVICIO:'));
+    
+    if (serviceMonthLine) {
+        // Regex para buscar "MES SERVICIO:", luego un mes y luego un año (20xx)
+        // ej: "MES SERVICIO: ENERO 2024" -> captura "ENERO" y "2024"
+        const match = serviceMonthLine.match(/MES\s+SERVICIO:\s*([a-zA-Zñáéíóúü]+)\s+(\d{4})/i);
+        if (match) {
+            const monthName = match[1].toLowerCase();
+            const yearStr = match[2];
+
+            if (monthNames.hasOwnProperty(monthName)) {
+                month = monthNames[monthName];
+                monthDetected = true;
+            }
+            year = parseInt(yearStr, 10);
+            yearDetected = true;
+        }
+    }
+
+    // **PRIORIDAD 2 (Fallback): Si no se encontró, usar el método antiguo**
+    if (!monthDetected || !yearDetected) {
+        for(const l of lines){
+            const lower = l.toLowerCase();
+            if (!monthDetected) {
+                for(const m in monthNames){
+                    if(lower.includes(m)){
+                        month = monthNames[m];
+                        monthDetected = true;
+                        break; // Salir del bucle de meses
+                    }
+                }
+            }
+            const y = l.match(/(20\d{2})/); 
+            if (y && !yearDetected) {
+                year=parseInt(y[1]); 
+                yearDetected=true;
+            }
+            // Si ya encontramos todo, no hace falta seguir buscando
+            if(monthDetected && yearDetected) break;
+        }
+    }
+    
+    // **PRIORIDAD 3 (Último recurso): Usar la fecha actual**
+    if(month===null) month = new Date().getMonth();
+    if(!year) year = new Date().getFullYear();
+
+    // Actualizar subtítulo y título del documento
+    if(monthDetected && yearDetected){
+      detectedMonthEl.textContent = `Mes: ${monthNamesDisplay[month]} de ${year}`;
+      document.title = `Extractor — ${monthNamesDisplay[month]} de ${year}`;
+    } else {
+      detectedMonthEl.textContent = 'Mes: Mes no detectado';
+      document.title = 'Extractor de cuadrante + horas extras detalladas — Mes no detectado';
+    }
+    // ====================================================================
+    // ===== FIN DEL BLOQUE MODIFICADO ====================================
+    // ====================================================================
+
+
+    const stop=lines.findIndex(l=>/TOTAL\s+HORAS|Próxima fecha/i.test(l));
+    if(stop!==-1) lines=lines.slice(0,stop);
+
+    const rows=[], reDia=/^\*?\s*(\d{1,2})\b/, reHor=/^(LIBRE|\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2})/i, reNum=/(\d{1,3}[.,]\d{2})/g;
+    for(const l of lines){
+      const m=l.match(reDia); if(!m) continue;
+      const dia=parseInt(m[1]); let rest=l.slice(m[0].length).trim();
+      const h=rest.match(reHor); let horario=h?h[1].toUpperCase():'',horas='0,00';
+      if(h) rest=rest.slice(h[0].length).trim();
+      const nums=[...rest.matchAll(reNum)]; if(nums.length){ horas=nums.at(-1)[1]; rest=rest.slice(0,nums.at(-1).index).trim(); }
+      let servicio=limpiarServicio(rest);
+      rows.push({dia,horario,servicio,horas});
+    }
+
+    if(rows.length===0){status.textContent='No se detectaron filas válidas.';return;}
+
+    tableContainer.innerHTML='';
+    const tmpl=document.getElementById('tableTemplate');
+    const clone=tmpl.content.cloneNode(true);
+    // Use querySelector in fragment to get tbody reliably
+    const tbody=clone.querySelector('#tableBody');
+
+    // generamos los intervalos festivos (incluye fines de semana y festivos de holidayList), ya normalizados
+    const festivos = generateFestiveIntervals(month, year);
+
+    const diasMes=Math.max(...rows.map(r=>r.dia));
+    const coef=1782/(isLeapYear(year)?335:334);
+    const horasTeoricasMes=coef*diasMes;
+
+    let acumHoras=0;
+    let totH=0, totF=0, totN=0, totR=0, totFExtra=0, totNExtra=0, totRExtra=0;
+    let totVigilanteTeoricas=0, totVigilanteExtras=0, totHorasExtras=0;
+
+    for(const r of rows){
+      let hNum=parseFloat(r.horas.replace(',','.'))||0;
+      let hNormal=0, hExtra=0;
+      if(acumHoras < horasTeoricasMes){
+        if(acumHoras + hNum <= horasTeoricasMes){
+          hNormal = hNum;
+          hExtra = 0;
+        } else {
+          hNormal = horasTeoricasMes - acumHoras;
+          hExtra = hNum - hNormal;
+        }
+      } else {
+        hNormal = 0;
+        hExtra = hNum;
+      }
+      acumHoras += hNormal;
+
+      let fest=0, noct=0, ra=0, festExtra=0, noctExtra=0, raExtra=0;
+      let vigTeor=0, vigExtra=0;
+      const rng=parseHorario(r.dia,month,year,r.horario);
+      if(rng){
+        // calcular solape con cada intervalo festivo (ya incluye fines de semana)
+        for(const f of festivos){
+          const ov = overlap(rng.start,rng.end,f.start,f.end);
+          if(acumHoras - hNormal < horasTeoricasMes){
+            const teor = Math.min(ov, hNormal - fest);
+            fest += teor;
+            const extra = ov - teor;
+            if(extra>0) festExtra += extra;
+          } else {
+            festExtra += ov;
+          }
+        }
+
+        // cálculo nocturna (22:00-06:00) mantiene comportamiento previo
+        const nStart=new Date(rng.start.getFullYear(),rng.start.getMonth(),rng.start.getDate(),22,0,0);
+        const nEnd=new Date(nStart.getTime()+8*3600000);
+        const ovN = overlap(rng.start,rng.end,nStart,nEnd);
+        if(acumHoras - hNormal < horasTeoricasMes){
+          const teor = Math.min(ovN, hNormal - noct);
+          noct += teor;
+          const extra = ovN - teor;
+          if(extra>0) noctExtra += extra;
+        } else {
+          noctExtra += ovN;
+        }
+      }
+
+      if(r.servicio.toLowerCase().includes('radioscopia básica')){
+        ra = hNormal;
+        raExtra = hExtra;
+      }
+
+      if(r.servicio.toLowerCase().includes('vigilante con arma')){
+        vigTeor = hNormal;
+        vigExtra = hExtra;
+      }
+
+      const diaHExtra = hExtra; // todas las horas extras
+      totHorasExtras += diaHExtra;
+      totH += hNormal;
+      totF += fest;
+      totN += noct;
+      totR += ra;
+      totFExtra += festExtra;
+      totNExtra += noctExtra;
+      totRExtra += raExtra;
+      totVigilanteTeoricas += vigTeor;
+      totVigilanteExtras += vigExtra;
+
+      // --- Resaltado de la celda Día según fecha ---
+      // Prioridad: holidayList (festivo) -> domingo -> sábado
+      const dateForDay = new Date(year, month, r.dia, 12, 0, 0); // mediodía para evitar TZ issues
+      const dow = dateForDay.getDay(); // 0 domingo, 6 sabado
+      let dayClass = '';
+      let dayTitle = '';
+      const key = `${pad2(r.dia)}-${pad2(month+1)}`;
+      const isHol = isHolidayDay(r.dia, month);
+      if (isHol) {
+        dayClass = 'day-holiday';
+        dayTitle = `Festivo (${key})`;
+      } else if (dow === 0) {
+        dayClass = 'day-holiday';
+        dayTitle = 'Domingo';
+      } else if (dow === 6) {
+        dayClass = 'day-sat';
+        dayTitle = 'Sábado';
+      }
+
+      const tr=document.createElement('tr');
+      tr.className='border-b';
+
+      // Build first TD (Día) with wrapper to apply background only on the number
+      const dayTd = `<td class="px-3 py-2" title="${dayTitle}" aria-label="${dayTitle}">
+                       <span class="day-wrapper ${dayClass}">${r.dia}</span>
+                     </td>`;
+
+      tr.innerHTML=`
+        ${dayTd}
+        <td class="px-3 py-2">${r.horario}</td>
+        <td class="px-3 py-2 cell-break">${r.servicio}</td>
+        <td class="px-3 py-2 text-right">${format(hNormal)}</td>
+        <td class="px-3 py-2 text-right">${format(fest)}</td>
+        <td class="px-3 py-2 text-right">${format(noct)}</td>
+        <td class="px-3 py-2 text-right">${format(ra)}</td>
+        <td class="px-3 py-2 text-right">${format(festExtra)}</td>
+        <td class="px-3 py-2 text-right">${format(noctExtra)}</td>
+        <td class="px-3 py-2 text-right">${format(raExtra)}</td>
+        <td class="px-3 py-2 text-right">${format(vigTeor)}</td>
+        <td class="px-3 py-2 text-right">${format(vigExtra)}</td>
+        <td class="px-3 py-2 text-right">${format(diaHExtra)}</td>`;
+      tbody.appendChild(tr);
+    }
+
+    tableContainer.appendChild(clone);
+
+    // ---- Aquí: construir resumen de totales positivos (umbral > 0.005)
+    const THRESHOLD = 0.005;
+    // H. DIA mostrado en lista debe sumar H. Extras también
+    const totalHDiaConExtras = totH + totHorasExtras;
+
+    // Mapa en orden natural de columnas en la tabla
+    const totalsOrdered = [
+      { key: 'H. DIA', value: totalHDiaConExtras, id: 'totalHoras' }, // mostrado con extras añadidos
+      { key: 'Festivo (h)', value: totF, id: 'totalFestivo' },
+      { key: 'Nocturna (h)', value: totN, id: 'totalNocturno' },
+      { key: 'Ra. Básica (h)', value: totR, id: 'totalRadioscopia' },
+      { key: 'Extras Festivo', value: totFExtra, id: 'totalExtrasFestivo' },
+      { key: 'Extras Nocturna', value: totNExtra, id: 'totalExtrasNocturno' },
+      { key: 'Extras Ra. Básica', value: totRExtra, id: 'totalExtrasRadioscopia' },
+      { key: 'Vigilante con arma (h teóricas)', value: totVigilanteTeoricas, id: 'totalVigilanteTeoricas' },
+      { key: 'Vigilante con arma (h extras)', value: totVigilanteExtras, id: 'totalVigilanteExtras' },
+      { key: 'H. Extras', value: totHorasExtras, id: 'totalHorasExtras' }
+    ];
+
+    // Generar lista solo con valores >= THRESHOLD, en orden natural
+    const positives = totalsOrdered.filter(t => (t.value || 0) >= THRESHOLD);
+
+    if (positives.length > 0) {
+      const ul = document.createElement('ul');
+      for (const t of positives) {
+        const li = document.createElement('li');
+        const spanLabel = document.createElement('span');
+        spanLabel.className = 'label';
+        spanLabel.textContent = t.key + ':';
+        const spanValue = document.createElement('span');
+        spanValue.className = 'value';
+        spanValue.textContent = `${format(t.value)} h`;
+        li.appendChild(spanLabel);
+        li.appendChild(spanValue);
+        ul.appendChild(li);
+      }
+      summaryListEl.innerHTML = ''; // limpiar cualquier contenido previo
+      summaryListEl.appendChild(ul);
+      summaryListEl.style.display = 'block';
+    } else {
+      summaryListEl.style.display = 'none';
+      summaryListEl.innerHTML = '';
+    }
+
+    // ---- Actualizar totales en tfoot: totalHoras ya refleja la suma totalH + totalExtras
+    document.getElementById('totalHoras').textContent = format(totalHDiaConExtras);
+    document.getElementById('totalFestivo').textContent = format(totF);
+    document.getElementById('totalNocturno').textContent = format(totN);
+    document.getElementById('totalRadioscopia').textContent = format(totR);
+    document.getElementById('totalExtrasFestivo').textContent = format(totFExtra);
+    document.getElementById('totalExtrasNocturno').textContent = format(totNExtra);
+    document.getElementById('totalExtrasRadioscopia').textContent = format(totRExtra);
+    document.getElementById('totalVigilanteTeoricas').textContent = format(totVigilanteTeoricas);
+    document.getElementById('totalVigilanteExtras').textContent = format(totVigilanteExtras);
+    document.getElementById('totalHorasExtras').textContent = format(totHorasExtras);
+
+    status.textContent='Procesado correctamente.';
+  } catch(e){
+    console.error(e);
+    status.textContent='Error al procesar PDF.';
+  }
+});
+
+/* ------------------------------
+   Código añadido: lógica del toggle
+   - El botón está siempre presente pero deshabilitado hasta que aparezca la tabla.
+   - Cuando aparece la tabla, la dejamos por defecto en estado "colapsado".
+   - Al pulsar el botón alternamos la clase .collapsed en la tabla (solo thead+tbody cambian).
+   - El pie de tabla (tfoot) NO se oculta para que los totales sigan mostrándose.
+   - Añado atributos ARIA mínimos.
+   ------------------------------ */
+
+// MutationObserver que detecta cuando la tabla se añade al tableContainer
+const mo = new MutationObserver((mutations) => {
+  const table = tableContainer.querySelector('table');
+  if (!table) return;
+  if (!table.id) table.id = 'resultTable';
+  // Estado inicial: colapsado
+  table.classList.add('collapsed');
+  // Activar el boton
+  toggleBtn.disabled = false;
+  toggleBtn.setAttribute('aria-pressed','false');
+});
+
+// Observamos cambios de hijos en tableContainer
+mo.observe(tableContainer, { childList: true, subtree: true });
+
+// Toggle click
+toggleBtn.addEventListener('click', () => {
+  const table = tableContainer.querySelector('table');
+  if (!table) return;
+  const isCollapsed = table.classList.contains('collapsed');
+
+  // Animación simple: marcar "collapsing" para bajar opacidad rápidamente, luego cambiar clase
+  table.classList.add('collapsing');
+  // Timeout corto para que se active la transición CSS
+  setTimeout(() => {
+    if (isCollapsed) {
+      table.classList.remove('collapsed');
+      toggleBtn.textContent = 'Ocultar desglose';
+      toggleBtn.setAttribute('aria-pressed','true');
+    } else {
+      table.classList.add('collapsed');
+      toggleBtn.textContent = 'Desglose de Horas';
+      toggleBtn.setAttribute('aria-pressed','false');
+    }
+    // quitar la clase de animación después de la transición
+    setTimeout(()=> table.classList.remove('collapsing'), 220);
+  }, 20);
+});
+</script>
+</body>
+</html>
